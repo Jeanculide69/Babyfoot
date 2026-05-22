@@ -273,6 +273,10 @@ extern void handleAction(String act);
 #include <ESPmDNS.h>
 
 // --- RÉINITIALISATION TOTALE ---
+extern bool goldenGoalAlert;
+extern volatile unsigned long pending_gam_ms;
+extern void raz_but();
+
 void resetTournament() {
   if (xSemaphoreTake(fsMutex, pdMS_TO_TICKS(1000)) != pdTRUE) return;
   if (LittleFS.exists("/tournament.json")) {
@@ -280,14 +284,20 @@ void resetTournament() {
     addLog("Tournoi: MEMOIRE EFFACEE");
   }
   xSemaphoreGive(fsMutex);
-  
+
   portENTER_CRITICAL(&stateMutex);
   score_p1 = 0; score_p2 = 0; ball = 11;
   statut_game = 0; bitSet(statut_game, START_GAME);
   tournament_mode = false;
   team1_name = "JEDI";
   team2_name = "SITH";
+  waiting_goal = 0;
   portEXIT_CRITICAL(&stateMutex);
+
+  // Purge des etats residuels du match en cours
+  goldenGoalAlert = false;
+  pending_gam_ms = 0;
+  raz_but();
 }
 
 void setup() {

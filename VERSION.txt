@@ -1,4 +1,4 @@
-VERSION 3.0 FINAL - 11/05/2026
+VERSION 3.0 FINAL - 22/05/2026
 - Correction critique de l'ordre des couleurs LED (Bleu JEDI restauré)
 - Amélioration des timings : Transition JAUNE accélérée sur Balle de Match (3.5s)
 - Ajout de la transition JAUNE sur l'animation DEMI (après 3s)

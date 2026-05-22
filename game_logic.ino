@@ -115,6 +115,8 @@ volatile int waiting_goal = 0;
 volatile int last_points = 0;
 volatile unsigned long pending_gam_ms = 0;
 volatile int pending_gam_player = 0; // 1 pour J1, 2 pour J2
+bool goldenGoalAlert = false;         // Reset par MATCH_FINISHED et resetTournament (extern)
+static bool sfx_loop_active = false;  // Suivi de l'etat global "loop ON" du DFPlayer
 
 
 Particle particles[5];
@@ -130,11 +132,19 @@ extern volatile int target_vol;
  extern void updateAnimations();
  extern bool isAnimationActive();
 
-void playSFX(int id, bool loop = false) { 
+void playSFX(int id, bool loop = false) {
+  // Le DFPlayer Mini garde le flag "loop" actif globalement : tout SFX joue
+  // ensuite en boucle. On le desactive explicitement avant chaque SFX one-shot.
+  if (sfx_loop_active && !loop) {
+    sendDFCommand(0x19, 0x00, 0x01); // Loop OFF
+    delay(50);
+    sfx_loop_active = false;
+  }
   sendDFCommand(0x0F, 0x01, (uint8_t)id); // Dossier 01, Fichier 'id'
   if (loop) {
-    delay(200); 
-    sendDFCommand(0x19, 0x00, 0x00); // Activer la boucle
+    delay(200);
+    sendDFCommand(0x19, 0x00, 0x00); // Loop ON
+    sfx_loop_active = true;
   }
 }
 
@@ -679,48 +689,48 @@ void handleGameLogic() {
 
 
   if (bitRead(statut_game, MATCH_FINISHED)) {
-    static unsigned long stateTime = 0;
-    static int phase = 0; // 0: Victoire, 1: Biere
-    
-    if (stateTime == 0) { 
-        stateTime = millis(); phase = 0; 
-        if (score_p1 > score_p2) requestAnimation(ANIM_VIC_J1);
-        else requestAnimation(ANIM_VIC_J2);
-    }
-    
-    if (isAnimationActive()) updateAnimations();
-    else {
-        if (phase == 0 && (millis() - stateTime > 7000)) { // 7s de victoire
-            phase = 1; stateTime = millis();
-            requestAnimation(ANIM_BIERE);
-            addLog("Pause Biere (15s)...");
-        }
+    // L'animation victoire (~10s) puis bière (~30s) est gérée intégralement
+    // par updateAnimations() : on attend juste qu'elle se termine, puis on
+    // marque une courte pause avant de basculer en standby pour le match suivant.
+    static unsigned long postAnimTimer = 0;
+
+    if (isAnimationActive()) {
+        updateAnimations();
+        postAnimTimer = 0;
+    } else if (postAnimTimer == 0) {
+        postAnimTimer = millis();
     }
     score_screen_starwars();
 
-    // Transition automatique après la pause biere (ou si OK pressé)
+    // Transition au prochain match : appui OK OU 3s après la fin de bière
     bool skip = bitRead(inputs, 8);
-    if (skip || (phase == 1 && (millis() - stateTime > 15000))) {
+    bool autoNext = (postAnimTimer != 0 && (millis() - postAnimTimer > 3000));
+
+    if (skip || autoNext) {
         extern bool autoLoadNextMatch();
-        bool nextFound = autoLoadNextMatch();
+        autoLoadNextMatch();
 
         portENTER_CRITICAL(&stateMutex);
         bitClear(statut_game, MATCH_FINISHED);
-        
-        // V2.5 Fix: On attend systématiquement l'appui sur OK pour le match suivant
         bitSet(statut_game, START_GAME); // Retour STANDBY (Attente OK)
-        bitClear(statut_game, RUN);      // On ne lance jamais AUTO
-        
+        bitClear(statut_game, RUN);
+        // Nettoyage complet des etats residuels du match precedent
+        bitClear(statut_game, DEMI);
+        bitClear(statut_game, LAST_GOAL_P1);
+        bitClear(statut_game, LAST_GOAL_P2);
         ball = 11; score_p1 = 0; score_p2 = 0;
         waiting_goal = 0;
         portEXIT_CRITICAL(&stateMutex);
 
-        extern void playSFX(int id, bool loop);
+        pending_gam_ms = 0;       // Purge gamelle en attente
+        goldenGoalAlert = false;  // Rearme la balle de match
+        raz_but();                // Nettoie les capteurs avant le prochain match
+
         playSFX(SFX_INTRO, true);
         requestAnimation(ANIM_NONE);
-        stateTime = 0; phase = 0; // Reset pour le prochain match
+        postAnimTimer = 0;
     }
-    inputs &= 0x00FF; // Clear les fronts (edges) après traitement
+    inputs &= 0x00FF;
     return;
   }
 
@@ -742,7 +752,6 @@ void handleGameLogic() {
       score_screen_starwars(true);
       Serial.println("[GAME] --- MATCH STARTED ! ---");
       addTvEvent("lance");
-      static unsigned long startMatchMs = millis();
     }
   }
 
@@ -906,13 +915,13 @@ void handleGameLogic() {
     
     score_screen_starwars();
 
-    // BALLE DE MATCH (Golden Goal) : On lance une alerte une seule fois
-    static bool goldenGoalAlert = false;
+    // BALLE DE MATCH (Golden Goal) : On lance une alerte une seule fois.
+    // goldenGoalAlert est en scope fichier et est reset a la fin de match
+    // (bloc MATCH_FINISHED) et lors d'un reset de tournoi.
     if (ball <= 0 && score_p1 == score_p2 && !goldenGoalAlert) {
-        requestAnimation(ANIM_BALLE_MATCH); 
+        requestAnimation(ANIM_BALLE_MATCH);
         goldenGoalAlert = true;
     }
-    if (!bitRead(statut_game, RUN)) goldenGoalAlert = false; // Reset pour le prochain match
 
     // FIN DE MATCH : On passe en mode verrouille "MATCH_FINISHED"
     if (ball <= 0 && score_p1 != score_p2) { 

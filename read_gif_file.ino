@@ -30,6 +30,7 @@ int active_anim = ANIM_NONE;
 bool playingGif = false;
 unsigned long nextFrameTime = 0;
 unsigned long start_anim_ms = 0;
+static String g_current_gif_str = ""; // Nom du GIF en cours, utilise pour boucler
 
 // ==========================================
 // CALLBACKS ANIMATEDGIF (LittleFS)
@@ -105,10 +106,12 @@ bool startGIF(const char *fname, bool silent = false) {
     if (gif.open(fname, GIFOpenFile, GIFCloseFile, GIFReadFile, GIFSeekFile, GIFDraw)) {
         playingGif = true;
         nextFrameTime = millis();
+        g_current_gif_str = String(fname); // memorise pour pouvoir reboucler
         return true;
     } else {
-        if(!silent) Serial.printf("❌ Erreur : Impossible de lire %s\n", fname);
+        if(!silent) Serial.printf("Erreur : Impossible de lire %s\n", fname);
         playingGif = false;
+        g_current_gif_str = "";
         return false;
     }
 }
@@ -116,11 +119,12 @@ bool startGIF(const char *fname, bool silent = false) {
 void requestAnimation(int type) {
   active_anim = type;
   start_anim_ms = millis();
-  
+
   if (type == ANIM_NONE) {
       gif.close();
       if (gifFile) gifFile.close();
       playingGif = false;
+      g_current_gif_str = "";
       return;
   }
   
@@ -300,52 +304,54 @@ void updateAnimations() {
       return;
   }
 
-  // Securité : Force l'arrêt des animations après un certain temps
-  unsigned long maxDuration = 3000; 
-  if (active_anim == ANIM_VIC_J1 || active_anim == ANIM_VIC_J2) maxDuration = 5000;
-  if (active_anim == ANIM_BIERE) maxDuration = 15000;
-  if (active_anim == ANIM_BALLE_MATCH) maxDuration = 7000;
-  if (active_anim == ANIM_DEMI) maxDuration = 6000;
+  // Duree maxi par animation. Pour les animations "longues" (victoire, biere,
+  // balle de match), le GIF est reboucle automatiquement jusqu'a maxDuration
+  // pour eviter un ecran fige si le GIF est court.
+  unsigned long maxDuration = 3000;
+  bool loopUntilTimeout = false;
+  if (active_anim == ANIM_VIC_J1 || active_anim == ANIM_VIC_J2) { maxDuration = 10000; loopUntilTimeout = true; } // 10s
+  if (active_anim == ANIM_BIERE)        { maxDuration = 30000; loopUntilTimeout = true; } // 30s
+  if (active_anim == ANIM_BALLE_MATCH)  { maxDuration = 7000;  loopUntilTimeout = true; }
+  if (active_anim == ANIM_DEMI)         { maxDuration = 6000;  loopUntilTimeout = true; }
 
   bool forceStop = (millis() - start_anim_ms > maxDuration);
 
-  // Si le fichier GIF n'a pas pu être lu, on zappe directement la durée de l'animation
+  // Si le fichier GIF n'a pas pu etre lu, on zappe directement la duree de l'animation
   if (!playingGif) {
       if (forceStop) {
-          // On passe à la suite (simule la fin)
           if (active_anim == ANIM_VIC_J1 || active_anim == ANIM_VIC_J2) {
             requestAnimation(ANIM_BIERE);
           } else {
-            if (active_anim == ANIM_BIERE) playSFX(SFX_INTRO, true); 
-            else playSFX(SFX_AMBIANCE, true); 
+            if (active_anim == ANIM_BIERE) playSFX(SFX_INTRO, true);
+            else playSFX(SFX_AMBIANCE, true);
             active_anim = ANIM_NONE;
           }
       }
       return;
   }
 
-  if (playingGif) {
-     updateFakeAmbilight();
+  updateFakeAmbilight();
 
-     if (millis() >= nextFrameTime || forceStop) {
-        int delayMs = 0;
-        // Si forceStop, on simule la fin du GIF
-        if (!forceStop && gif.playFrame(false, &delayMs)) {
-            nextFrameTime = millis() + delayMs;
-        } else {
-            // FIN DE L'ANIMATION
-            gif.close();
-            playingGif = false;
-            
-            // Logique d'enchaînement
-            if (active_anim == ANIM_VIC_J1 || active_anim == ANIM_VIC_J2) {
-              requestAnimation(ANIM_BIERE);
-            } else {
-              if (active_anim == ANIM_BIERE) playSFX(SFX_INTRO, true); 
-              else playSFX(SFX_AMBIANCE, true); 
-              active_anim = ANIM_NONE;
-            }
-        }
-     }
+  if (millis() >= nextFrameTime || forceStop) {
+      int delayMs = 0;
+      if (!forceStop && gif.playFrame(false, &delayMs)) {
+          // Frame jouee normalement
+          nextFrameTime = millis() + delayMs;
+      } else if (!forceStop && loopUntilTimeout && g_current_gif_str != "") {
+          // GIF termine mais duree maxi pas atteinte : on reboucle visuellement
+          startGIF(g_current_gif_str.c_str(), true);
+      } else {
+          // forceStop (ou fin de GIF pour une animation non-bouclee) : transition
+          gif.close();
+          playingGif = false;
+
+          if (active_anim == ANIM_VIC_J1 || active_anim == ANIM_VIC_J2) {
+            requestAnimation(ANIM_BIERE);
+          } else {
+            if (active_anim == ANIM_BIERE) playSFX(SFX_INTRO, true);
+            else playSFX(SFX_AMBIANCE, true);
+            active_anim = ANIM_NONE;
+          }
+      }
   }
 }
